@@ -1,0 +1,122 @@
+version: '3.8'
+
+services:
+  configsvr1:
+    image: mongo:7.0
+    container_name: configsvr1
+    command: mongod --configsvr --replSet configReplSet --port 27019 --dbpath /data/configdb --bind_ip_all
+    volumes:
+      - configsvr1_data:/data/configdb
+
+  configsvr2:
+    image: mongo:7.0
+    container_name: configsvr2
+    command: mongod --configsvr --replSet configReplSet --port 27019 --dbpath /data/configdb --bind_ip_all
+    volumes:
+      - configsvr2_data:/data/configdb
+
+  configsvr3:
+    image: mongo:7.0
+    container_name: configsvr3
+    command: mongod --configsvr --replSet configReplSet --port 27019 --dbpath /data/configdb --bind_ip_all
+    volumes:
+      - configsvr3_data:/data/configdb
+
+  shard1:
+    image: mongo:7.0
+    container_name: shard1
+    command: mongod --shardsvr --replSet shard1ReplSet --port 27018 --dbpath /data/db --bind_ip_all
+    volumes:
+      - shard1_data:/data/db
+
+  shard2:
+    image: mongo:7.0
+    container_name: shard2
+    command: mongod --shardsvr --replSet shard2ReplSet --port 27018 --dbpath /data/db --bind_ip_all
+    volumes:
+      - shard2_data:/data/db
+
+  shard3:
+    image: mongo:7.0
+    container_name: shard3
+    command: mongod --shardsvr --replSet shard3ReplSet --port 27018 --dbpath /data/db --bind_ip_all
+    volumes:
+      - shard3_data:/data/db
+
+  init_rs:
+    image: mongo:7.0
+    container_name: init_rs
+    depends_on:
+      - configsvr1
+      - configsvr2
+      - configsvr3
+      - shard1
+      - shard2
+      - shard3
+    restart: "no"
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        until mongosh --host configsvr1 --port 27019 --eval 'db.adminCommand("ping")' &>/dev/null; do
+          sleep 2
+        done
+        mongosh --host configsvr1 --port 27019 --eval '
+          rs.initiate({
+            _id: "configReplSet",
+            configsvr: true,
+            members: [
+              { _id: 0, host: "configsvr1:27019" },
+              { _id: 1, host: "configsvr2:27019" },
+              { _id: 2, host: "configsvr3:27019" }
+            ]
+          })
+        '
+        until mongosh --host shard1 --port 27018 --eval 'db.adminCommand("ping")' &>/dev/null; do
+          sleep 2
+        done
+        mongosh --host shard1 --port 27018 --eval 'rs.initiate({ _id: "shard1ReplSet", members: [{ _id: 0, host: "shard1:27018" }] })'
+        mongosh --host shard2 --port 27018 --eval 'rs.initiate({ _id: "shard2ReplSet", members: [{ _id: 0, host: "shard2:27018" }] })'
+        mongosh --host shard3 --port 27018 --eval 'rs.initiate({ _id: "shard3ReplSet", members: [{ _id: 0, host: "shard3:27018" }] })'
+
+  mongos:
+    image: mongo:7.0
+    container_name: mongos
+    command: mongos --configdb configReplSet/configsvr1:27019,configsvr2:27019,configsvr3:27019 --port 27017 --bind_ip_all
+    ports:
+      - "27017:27017"
+    depends_on:
+      init_rs:
+        condition: service_completed_successfully
+
+  init_shards:
+    image: mongo:7.0
+    container_name: init_shards
+    depends_on:
+      mongos:
+        condition: service_started
+    restart: "no"
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        until mongosh --host mongos --port 27017 --eval 'db.adminCommand("ping")' &>/dev/null; do
+          sleep 2
+        done
+        mongosh --host mongos --port 27017 --eval '
+          sh.addShard("shard1ReplSet/shard1:27018");
+          sh.addShard("shard2ReplSet/shard2:27018");
+          sh.addShard("shard3ReplSet/shard3:27018");
+        '
+        mongosh --host mongos --port 27017 --eval '
+          sh.enableSharding("university_db");
+          sh.shardCollection("university_db.students", { "student_id": "hashed" });
+          sh.shardCollection("university_db.grades", { "grade_id": "hashed" });
+          sh.shardCollection("university_db.enrollments", { "enrollment_id": "hashed" });
+        '
+
+volumes:
+  configsvr1_data:
+  configsvr2_data:
+  configsvr3_data:
+  shard1_data:
+  shard2_data:
+  shard3_data:
